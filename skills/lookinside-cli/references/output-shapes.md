@@ -28,6 +28,7 @@ Field notes:
 - `targetID`: runtime-discovered opaque identifier used by `inspect`, `hierarchy`, and `export`
 - `transport`: `mac`, `simulator`, or `usb`
 - `port`: transport port used to connect to the embedded server
+- `deviceID`: present for USB targets and omitted for macOS or simulator targets
 - `appInfoIdentifier`: per-run app identifier exposed by LookinServer
 - `bundleIdentifier`: may be empty for some macOS validation hosts or non-bundled targets
 
@@ -53,6 +54,8 @@ Example mac target:
 ## `inspect --format json`
 
 The CLI wraps target metadata with connection metadata.
+
+The nested `target` object uses the same shape as `list --format json`, including the optional `deviceID` field for USB targets.
 
 ```json
 {
@@ -101,6 +104,7 @@ JSON mode returns app metadata plus a recursive `displayItems` tree.
 ```json
 {
   "app": {
+    "appInfoIdentifier": 1774294178,
     "appName": "MiniTerm",
     "bundleIdentifier": "wiki.qaq.MiniTerm",
     "deviceDescription": "iPhone Air",
@@ -141,6 +145,8 @@ Each display item includes:
 - visibility: `alpha`, `isHidden`
 - hierarchy metadata: `representedAsKeyWindow`, `customDisplayTitle`
 - recursion: `children`
+
+The top-level `app` object also includes `appInfoIdentifier`, which matches the runtime app identifier surfaced by `list` and `inspect`.
 
 ## `export`
 

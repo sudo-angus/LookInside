@@ -1,6 +1,6 @@
 ---
 name: lookinside-cli
-description: Use this skill when working with the LookInside command-line tool or embedding the LookinServer runtime into a host app. Trigger on requests involving `lookinside list`, `inspect`, `hierarchy`, `export`, target IDs, hierarchy trees, hierarchy JSON payloads, packaging `LookinServerDynamic`, or porting a Lookin-style integration from iOS/macOS to another platform such as Android or HarmonyOS.
+description: Use this skill when working with the LookInside command-line tool or embedding the LookinServer runtime into a host app. Trigger on requests involving `lookinside list`, `inspect`, `hierarchy`, `export`, target IDs, hierarchy trees, hierarchy JSON payloads, packaging `LookinServerDynamic` or `LookinServerInjected`, or porting a Lookin-style integration from iOS/macOS to another platform such as Android or HarmonyOS.
 ---
 
 # LookInside CLI and Integration
@@ -114,11 +114,74 @@ swift build -c debug --product lookinside-mac-objc-host
 
 After launching one of them, use `list`, `inspect`, `hierarchy`, or `export` from the CLI to validate the end-to-end flow.
 
+## Efficient Usage Patterns
+
+### Format selection
+
+- **tree format** (default): compact, one line per node. Shows className, oid, visibility flags, and frame at a glance. Typically 5–10× smaller than JSON. Use for quick structural scans.
+- **JSON format**: full structured data with precise numeric values. Use when you need to compute coordinates or programmatically traverse the hierarchy.
+
+When unsure, start with tree.
+
+### Managing large output
+
+Medium-complexity screens (NavigationController + TableView) produce 100–200 nodes. JSON output can reach 20–50 KB (6,000–15,000 tokens). For complex screens, write to a file and read selectively:
+
+```bash
+.build/debug/lookinside hierarchy --target <id> --output /tmp/hierarchy.txt
+```
+
+In tree output, use class names and indentation to quickly locate regions of interest without reading the entire tree.
+
+### Narrowing target discovery
+
+Scanning all transport ports takes 3–4 seconds. Narrow with filters:
+
+```bash
+# vphone VM targets (USB transport)
+.build/debug/lookinside list --transport usb --bundle-id <bundle-id>
+
+# Simulator targets
+.build/debug/lookinside list --transport simulator --bundle-id <bundle-id>
+```
+
+Use `--ids-only` when you only need the targetID for a follow-up command.
+
+### Understanding frame coordinates
+
+- `frame` values are in **logical points (pt)**, relative to the parent view's coordinate space.
+- To compute an element's absolute screen position, accumulate frame origins of all ancestors: `abs_x = Σ ancestor.frame.x + element.frame.x`.
+- Most full-screen container views (`UITransitionView`, `UILayoutContainerView`, `_UIMultiLayer`, etc.) have frame origin `(0, 0)`. In practice, only a few ancestor layers contribute non-zero offsets.
+- The `app` metadata fields `screenWidth` and `screenHeight` are in the same logical-point unit.
+- To convert to pixel coordinates (e.g., for touch injection), multiply by `screenScale` (typically 3).
+
+### Re-discovery after app restart
+
+`targetID` contains a per-launch `appInfoIdentifier` that becomes invalid when the app terminates. After any build-deploy-launch cycle, re-run `list` to obtain the new target ID.
+
 ## Embedding and Porting `LookinServer`
 
 For Apple-platform host apps you control, prefer normal source or framework integration and call `LookinServerStart()` once during startup.
 
-Use `bash Scripts/package-lookinserver.sh` when you need packaged artifacts instead of a direct SwiftPM/Xcode integration. The script produces a `LookinServer.xcframework` plus per-SDK `LookinServer.dylib` outputs under `build/lookinserver/`.
+Use `bash Scripts/package-lookinserver.sh` when you need packaged artifacts instead of a direct SwiftPM/Xcode integration.
+
+Default packaging produces the standard runtime:
+
+- `build/lookinserver/LookinServer.xcframework`
+- `build/lookinserver/iphoneos/LookinServer.dylib`
+- `build/lookinserver/iphonesimulator/LookinServer.dylib`
+
+For the injected runtime variant, run:
+
+```bash
+RUNTIME_VARIANT=injected bash Scripts/package-lookinserver.sh
+```
+
+That variant stages:
+
+- `build/lookinserver-injected/LookinServerInjected.xcframework`
+- `build/lookinserver-injected/iphoneos/LookinServerInjected.dylib`
+- `build/lookinserver-injected/iphonesimulator/LookinServerInjected.dylib`
 
 Treat the packaged dylib as an advanced developer path. It can be useful in controlled environments that support runtime code injection into the target process, but this skill should not assume that injection is portable, review-safe, or allowed on stock devices or store builds.
 

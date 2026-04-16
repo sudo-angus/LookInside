@@ -1,6 +1,6 @@
 # LookinServer Integration and Porting
 
-Use this reference when the task is about embedding `LookinServer`, packaging the runtime, or porting a Lookin-style host integration from iOS/macOS to another platform.
+Use this reference when the task is about embedding `LookinServer`, packaging the standard or injected runtime, or porting a Lookin-style host integration from iOS/macOS to another platform.
 
 ## Current Repository Boundaries
 
@@ -32,11 +32,23 @@ Use this when the host cannot consume the repository directly and you need a dis
 bash Scripts/package-lookinserver.sh
 ```
 
-The script stages:
+By default, the script stages:
 
 - `build/lookinserver/LookinServer.xcframework`
 - `build/lookinserver/iphoneos/LookinServer.dylib`
 - `build/lookinserver/iphonesimulator/LookinServer.dylib`
+
+For the injected runtime variant, run:
+
+```bash
+RUNTIME_VARIANT=injected bash Scripts/package-lookinserver.sh
+```
+
+That variant stages:
+
+- `build/lookinserver-injected/LookinServerInjected.xcframework`
+- `build/lookinserver-injected/iphoneos/LookinServerInjected.dylib`
+- `build/lookinserver-injected/iphonesimulator/LookinServerInjected.dylib`
 
 Prefer the framework or xcframework for normal app integration.
 
