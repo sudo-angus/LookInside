@@ -27,6 +27,9 @@
 /// version 可能为 nil，此时说明 Client 版本号 < 1.0.4
 + (instancetype)staticInfoWithLookinVersion:(NSString *)version;
 
+/// 支持 CLI 请求属性详情 (attrList:YES 时服务端构建属性组数据)
++ (instancetype)staticInfoWithLookinVersion:(NSString *)version attrList:(BOOL)attrList;
+
 + (instancetype)exportedInfo;
 
 #endif

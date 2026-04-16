@@ -2,6 +2,12 @@
 
 #import "LookinCore.h"
 #import "../LookinCore/LookinStaticAsyncUpdateTask.h"
+#import "../LookinCore/LookinEventHandler.h"
+#import "../LookinCore/LookinTuple.h"
+#import "../LookinCore/LookinAttributesGroup.h"
+#import "../LookinCore/LookinAttributesSection.h"
+#import "../LookinCore/LookinAttribute.h"
+#import "../LookinCore/LookinAutoLayoutConstraint.h"
 #import <dispatch/dispatch.h>
 
 static NSString * const LICErrorDomain = @"LookInsideCLI";
@@ -256,6 +262,7 @@ typedef NS_ENUM(NSInteger, LICErrorCode) {
 - (BOOL)parseTargetID:(NSString *)targetID transport:(NSString * __autoreleasing *)transport port:(NSInteger *)port deviceID:(NSString * __autoreleasing *)deviceID appInfoIdentifier:(NSInteger *)appInfoIdentifier;
 - (nullable LICChannelSession *)openSessionForTarget:(LICDiscoveredTarget *)target error:(NSError **)error;
 - (nullable LookinHierarchyInfo *)fetchHierarchyWithSession:(LICChannelSession *)session error:(NSError **)error;
+- (nullable LookinHierarchyInfo *)fetchHierarchyWithSession:(LICChannelSession *)session withAttributes:(BOOL)withAttributes error:(NSError **)error;
 - (nullable NSArray<LookinDisplayItemDetail *> *)fetchHierarchyDetailsWithHierarchyInfo:(LookinHierarchyInfo *)hierarchyInfo preferViewOID:(BOOL)preferViewOID session:(LICChannelSession *)session error:(NSError **)error;
 @end
 
@@ -299,13 +306,18 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
 }
 
 - (NSString *)hierarchyForTargetID:(NSString *)targetID format:(NSString *)format error:(NSError **)error {
-    LookinHierarchyInfo *hierarchyInfo = [self fetchHierarchyForTargetID:targetID error:error];
+    return [self hierarchyForTargetID:targetID format:format options:nil error:error];
+}
+
+- (NSString *)hierarchyForTargetID:(NSString *)targetID format:(NSString *)format options:(NSDictionary *)options error:(NSError **)error {
+    BOOL requestAttrList = [options[@"withAttributes"] boolValue];
+    LookinHierarchyInfo *hierarchyInfo = [self fetchHierarchyForTargetID:targetID withAttributes:requestAttrList error:error];
     if (!hierarchyInfo) {
         return nil;
     }
 
     if ([format isEqualToString:@"json"]) {
-        NSDictionary *payload = [self hierarchyJSONObject:hierarchyInfo];
+        NSDictionary *payload = [self hierarchyJSONObject:hierarchyInfo options:options];
         NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:error];
         if (!data) {
             return nil;
@@ -387,7 +399,7 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
 
     [session close];
 
-    NSDictionary *payload = [self hierarchyJSONObject:hierarchyInfo];
+    NSDictionary *payload = [self hierarchyJSONObject:hierarchyInfo options:nil];
     NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:error];
     if (!data) {
         return nil;
@@ -643,6 +655,10 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
 }
 
 - (LookinHierarchyInfo *)fetchHierarchyForTargetID:(NSString *)targetID error:(NSError **)error {
+    return [self fetchHierarchyForTargetID:targetID withAttributes:NO error:error];
+}
+
+- (LookinHierarchyInfo *)fetchHierarchyForTargetID:(NSString *)targetID withAttributes:(BOOL)withAttributes error:(NSError **)error {
     LICDiscoveredTarget *target = [self resolveTargetID:targetID error:error];
     if (!target) {
         return nil;
@@ -653,7 +669,7 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
         return nil;
     }
 
-    LookinHierarchyInfo *hierarchyInfo = [self fetchHierarchyWithSession:session error:error];
+    LookinHierarchyInfo *hierarchyInfo = [self fetchHierarchyWithSession:session withAttributes:withAttributes error:error];
     [session close];
     return hierarchyInfo;
 }
@@ -681,8 +697,16 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
 }
 
 - (LookinHierarchyInfo *)fetchHierarchyWithSession:(LICChannelSession *)session error:(NSError **)error {
-    NSDictionary *params = @{@"clientVersion": LOOKIN_SERVER_READABLE_VERSION};
-    LookinConnectionResponseAttachment *response = [session validatedRequestType:LookinRequestTypeHierarchy data:params pingTimeout:2 requestTimeout:5 error:error];
+    return [self fetchHierarchyWithSession:session withAttributes:NO error:error];
+}
+
+- (LookinHierarchyInfo *)fetchHierarchyWithSession:(LICChannelSession *)session withAttributes:(BOOL)withAttributes error:(NSError **)error {
+    NSMutableDictionary *params = [NSMutableDictionary dictionaryWithDictionary:@{@"clientVersion": LOOKIN_SERVER_READABLE_VERSION}];
+    if (withAttributes) {
+        params[@"attrList"] = @YES;
+    }
+    NSTimeInterval requestTimeout = withAttributes ? 10 : 5;
+    LookinConnectionResponseAttachment *response = [session validatedRequestType:LookinRequestTypeHierarchy data:params pingTimeout:2 requestTimeout:requestTimeout error:error];
     if (!response) {
         return nil;
     }
@@ -804,10 +828,13 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
     return YES;
 }
 
-- (NSDictionary *)hierarchyJSONObject:(LookinHierarchyInfo *)hierarchyInfo {
+- (NSDictionary *)hierarchyJSONObject:(LookinHierarchyInfo *)hierarchyInfo options:(NSDictionary *)options {
     NSMutableArray *items = [NSMutableArray array];
     for (LookinDisplayItem *item in hierarchyInfo.displayItems ?: @[]) {
-        [items addObject:[self itemJSONObject:item]];
+        NSDictionary *itemJSON = [self itemJSONObject:item depth:0 options:options];
+        if (itemJSON) {
+            [items addObject:itemJSON];
+        }
     }
     return @{
         @"app": [self appJSONObject:hierarchyInfo.appInfo],
@@ -840,23 +867,431 @@ static unsigned long LICBestObjectOIDForItem(LookinDisplayItem *item, BOOL prefe
 }
 
 - (NSDictionary *)itemJSONObject:(LookinDisplayItem *)item {
+    return [self itemJSONObject:item depth:0 options:nil];
+}
+
+- (NSDictionary *)itemJSONObject:(LookinDisplayItem *)item depth:(NSUInteger)depth options:(NSDictionary *)options {
     LookinObject *displayObject = item.displayingObject;
-    NSMutableArray *children = [NSMutableArray array];
-    for (LookinDisplayItem *child in item.subitems ?: @[]) {
-        [children addObject:[self itemJSONObject:child]];
+
+    // Apply filters
+    BOOL filterVisible = [options[@"filterVisible"] boolValue];
+    if (filterVisible && (item.isHidden || item.alpha <= 0)) {
+        return nil;
     }
-    return @{
-        @"className": [displayObject rawClassName] ?: @"",
-        @"memoryAddress": displayObject.memoryAddress ?: @"",
-        @"oid": @(displayObject.oid),
-        @"frame": [self rectDictionary:item.frame],
-        @"bounds": [self rectDictionary:item.bounds],
-        @"alpha": @(item.alpha),
-        @"isHidden": @(item.isHidden),
-        @"representedAsKeyWindow": @(item.representedAsKeyWindow),
-        @"customDisplayTitle": item.customDisplayTitle ?: @"",
-        @"children": children,
-    };
+
+    NSString *className = [displayObject rawClassName] ?: @"";
+    NSString *filterClass = options[@"filterClass"];
+    if (filterClass.length > 0 && [className hasPrefix:filterClass]) {
+        return nil;
+    }
+
+    NSInteger maxDepth = [options[@"maxDepth"] integerValue];
+    BOOL hasMaxDepth = options[@"maxDepth"] != nil;
+
+    NSMutableArray *children = [NSMutableArray array];
+    if (!hasMaxDepth || (NSInteger)depth < maxDepth) {
+        for (LookinDisplayItem *child in item.subitems ?: @[]) {
+            NSDictionary *childJSON = [self itemJSONObject:child depth:depth + 1 options:options];
+            if (childJSON) {
+                [children addObject:childJSON];
+            }
+        }
+    }
+
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"className"] = className;
+    dict[@"memoryAddress"] = displayObject.memoryAddress ?: @"";
+    dict[@"oid"] = @(displayObject.oid);
+    dict[@"frame"] = [self rectDictionary:item.frame];
+    dict[@"bounds"] = [self rectDictionary:item.bounds];
+    dict[@"alpha"] = @(item.alpha);
+    dict[@"isHidden"] = @(item.isHidden);
+    dict[@"representedAsKeyWindow"] = @(item.representedAsKeyWindow);
+    dict[@"customDisplayTitle"] = item.customDisplayTitle ?: @"";
+    dict[@"children"] = children;
+
+    // Extended fields (populated by server even without attrList)
+    dict[@"classChainList"] = displayObject.classChainList ?: @[];
+    if (item.hostViewControllerObject) {
+        dict[@"viewControllerClass"] = [item.hostViewControllerObject rawClassName] ?: [NSNull null];
+    } else {
+        dict[@"viewControllerClass"] = [NSNull null];
+    }
+    dict[@"backgroundColor"] = [self colorJSONValue:item.backgroundColor];
+
+    // Event handlers
+    if (item.eventHandlers.count > 0) {
+        NSMutableArray *handlers = [NSMutableArray arrayWithCapacity:item.eventHandlers.count];
+        for (LookinEventHandler *handler in item.eventHandlers) {
+            [handlers addObject:[self eventHandlerJSONObject:handler]];
+        }
+        dict[@"eventHandlers"] = handlers;
+    } else {
+        dict[@"eventHandlers"] = @[];
+    }
+
+    // Attribute groups (populated only when attrList:YES on server)
+    NSArray<LookinAttributesGroup *> *attrGroups = [item queryAllAttrGroupList];
+    if (attrGroups.count > 0) {
+        NSMutableArray *groupsJSON = [NSMutableArray arrayWithCapacity:attrGroups.count];
+        for (LookinAttributesGroup *group in attrGroups) {
+            [groupsJSON addObject:[self attrGroupJSONObject:group]];
+        }
+        dict[@"attributeGroups"] = groupsJSON;
+    }
+
+    return [dict copy];
+}
+
+#pragma mark - Color Serialization
+
+- (id)colorJSONValue:(id)color {
+    if (!color || [color isKindOfClass:[NSNull class]]) {
+        return [NSNull null];
+    }
+#if TARGET_OS_IPHONE
+    if ([color isKindOfClass:[UIColor class]]) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        [(UIColor *)color getRed:&r green:&g blue:&b alpha:&a];
+        return @{@"r": @(r), @"g": @(g), @"b": @(b), @"a": @(a)};
+    }
+#elif TARGET_OS_OSX
+    if ([color isKindOfClass:[NSColor class]]) {
+        NSColor *rgbColor = [(NSColor *)color colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        if (rgbColor) {
+            return @{@"r": @(rgbColor.redComponent), @"g": @(rgbColor.greenComponent), @"b": @(rgbColor.blueComponent), @"a": @(rgbColor.alphaComponent)};
+        }
+    }
+#endif
+    return [NSNull null];
+}
+
+#pragma mark - Event Handler Serialization
+
+- (NSDictionary *)eventHandlerJSONObject:(LookinEventHandler *)handler {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"handlerType"] = handler.handlerType == LookinEventHandlerTypeTargetAction ? @"targetAction" : @"gesture";
+    dict[@"eventName"] = handler.eventName ?: @"";
+
+    if (handler.targetActions.count > 0) {
+        NSMutableArray *actions = [NSMutableArray arrayWithCapacity:handler.targetActions.count];
+        for (LookinStringTwoTuple *tuple in handler.targetActions) {
+            [actions addObject:@{
+                @"target": tuple.first ?: @"",
+                @"action": tuple.second ?: @"",
+            }];
+        }
+        dict[@"targetActions"] = actions;
+    }
+
+    if (handler.handlerType == LookinEventHandlerTypeGesture) {
+        dict[@"gestureRecognizerIsEnabled"] = @(handler.gestureRecognizerIsEnabled);
+        if (handler.inheritedRecognizerName.length > 0) {
+            dict[@"inheritedRecognizerName"] = handler.inheritedRecognizerName;
+        }
+    }
+
+    return [dict copy];
+}
+
+#pragma mark - Attribute Group Serialization
+
+- (NSDictionary *)attrGroupJSONObject:(LookinAttributesGroup *)group {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"identifier"] = group.identifier ?: @"";
+    if ([group isUserCustom] && group.userCustomTitle.length > 0) {
+        dict[@"title"] = group.userCustomTitle;
+    }
+
+    NSMutableArray *sections = [NSMutableArray array];
+    for (LookinAttributesSection *section in group.attrSections ?: @[]) {
+        [sections addObject:[self attrSectionJSONObject:section]];
+    }
+    dict[@"sections"] = sections;
+    return [dict copy];
+}
+
+- (NSDictionary *)attrSectionJSONObject:(LookinAttributesSection *)section {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"identifier"] = section.identifier ?: @"";
+
+    NSMutableArray *attrs = [NSMutableArray array];
+    for (LookinAttribute *attr in section.attributes ?: @[]) {
+        [attrs addObject:[self attributeJSONObject:attr]];
+    }
+    dict[@"attributes"] = attrs;
+    return [dict copy];
+}
+
+- (NSDictionary *)attributeJSONObject:(LookinAttribute *)attr {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"identifier"] = attr.identifier ?: @"";
+    if ([attr isUserCustom] && attr.displayTitle.length > 0) {
+        dict[@"title"] = attr.displayTitle;
+    }
+    dict[@"type"] = [self attrTypeName:attr.attrType];
+    dict[@"value"] = [self attrValueJSON:attr.value forType:attr.attrType];
+
+    if (attr.extraValue && attr.attrType == LookinAttrTypeEnumString) {
+        dict[@"enumCases"] = attr.extraValue;
+    }
+
+    return [dict copy];
+}
+
+- (NSString *)attrTypeName:(LookinAttrType)type {
+    switch (type) {
+        case LookinAttrTypeNSString: return @"string";
+        case LookinAttrTypeBOOL: return @"bool";
+        case LookinAttrTypeFloat: return @"float";
+        case LookinAttrTypeDouble: return @"double";
+        case LookinAttrTypeInt: return @"int";
+        case LookinAttrTypeShort: return @"short";
+        case LookinAttrTypeLong: return @"long";
+        case LookinAttrTypeLongLong: return @"longLong";
+        case LookinAttrTypeUnsignedInt: return @"uint";
+        case LookinAttrTypeUnsignedShort: return @"ushort";
+        case LookinAttrTypeUnsignedLong: return @"ulong";
+        case LookinAttrTypeUnsignedLongLong: return @"ulongLong";
+        case LookinAttrTypeChar: return @"char";
+        case LookinAttrTypeUnsignedChar: return @"uchar";
+        case LookinAttrTypeCGPoint: return @"point";
+        case LookinAttrTypeCGSize: return @"size";
+        case LookinAttrTypeCGRect: return @"rect";
+        case LookinAttrTypeCGVector: return @"vector";
+        case LookinAttrTypeCGAffineTransform: return @"affineTransform";
+        case LookinAttrTypeUIEdgeInsets: return @"edgeInsets";
+        case LookinAttrTypeUIOffset: return @"offset";
+        case LookinAttrTypeUIColor: return @"color";
+        case LookinAttrTypeEnumInt: return @"enumInt";
+        case LookinAttrTypeEnumLong: return @"enumLong";
+        case LookinAttrTypeEnumString: return @"enumString";
+        case LookinAttrTypeSel: return @"selector";
+        case LookinAttrTypeClass: return @"class";
+        case LookinAttrTypeCustomObj: return @"customObject";
+        case LookinAttrTypeShadow: return @"shadow";
+        case LookinAttrTypeJson: return @"json";
+        case LookinAttrTypeVoid: return @"void";
+        case LookinAttrTypeNone: return @"none";
+    }
+    return @"unknown";
+}
+
+- (id)attrValueJSON:(id)value forType:(LookinAttrType)type {
+    if (!value) {
+        return [NSNull null];
+    }
+
+    switch (type) {
+        case LookinAttrTypeNSString:
+        case LookinAttrTypeEnumString:
+        case LookinAttrTypeSel:
+        case LookinAttrTypeClass:
+        case LookinAttrTypeJson:
+            return [value isKindOfClass:[NSString class]] ? value : [NSNull null];
+
+        case LookinAttrTypeBOOL:
+        case LookinAttrTypeChar:
+        case LookinAttrTypeUnsignedChar:
+        case LookinAttrTypeInt:
+        case LookinAttrTypeShort:
+        case LookinAttrTypeLong:
+        case LookinAttrTypeLongLong:
+        case LookinAttrTypeUnsignedInt:
+        case LookinAttrTypeUnsignedShort:
+        case LookinAttrTypeUnsignedLong:
+        case LookinAttrTypeUnsignedLongLong:
+        case LookinAttrTypeFloat:
+        case LookinAttrTypeDouble:
+        case LookinAttrTypeEnumInt:
+        case LookinAttrTypeEnumLong:
+            return [value isKindOfClass:[NSNumber class]] ? value : [NSNull null];
+
+        case LookinAttrTypeUIColor:
+            // Color is stored as RGBA array: @[@(r), @(g), @(b), @(a)]
+            if ([value isKindOfClass:[NSArray class]]) {
+                NSArray *rgba = (NSArray *)value;
+                if (rgba.count >= 4) {
+                    return @{@"r": rgba[0], @"g": rgba[1], @"b": rgba[2], @"a": rgba[3]};
+                }
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCGRect:
+            if ([value isKindOfClass:[NSValue class]]) {
+                CGRect rect = [(NSValue *)value rectValue];
+                return [self rectDictionary:rect];
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCGPoint:
+            if ([value isKindOfClass:[NSValue class]]) {
+                CGPoint point = [(NSValue *)value pointValue];
+                return @{@"x": @(point.x), @"y": @(point.y)};
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCGSize:
+            if ([value isKindOfClass:[NSValue class]]) {
+                CGSize size = [(NSValue *)value sizeValue];
+                return @{@"width": @(size.width), @"height": @(size.height)};
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeUIEdgeInsets:
+            if ([value isKindOfClass:[NSValue class]]) {
+#if TARGET_OS_IPHONE
+                UIEdgeInsets insets = [(NSValue *)value UIEdgeInsetsValue];
+                return @{@"top": @(insets.top), @"left": @(insets.left), @"bottom": @(insets.bottom), @"right": @(insets.right)};
+#elif TARGET_OS_OSX
+                NSEdgeInsets insets = [(NSValue *)value edgeInsetsValue];
+                return @{@"top": @(insets.top), @"left": @(insets.left), @"bottom": @(insets.bottom), @"right": @(insets.right)};
+#endif
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeUIOffset:
+            if ([value isKindOfClass:[NSValue class]]) {
+#if TARGET_OS_IPHONE
+                UIOffset offset = [(NSValue *)value UIOffsetValue];
+                return @{@"horizontal": @(offset.horizontal), @"vertical": @(offset.vertical)};
+#endif
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCGVector:
+            if ([value isKindOfClass:[NSValue class]]) {
+                CGVector vec;
+                [(NSValue *)value getValue:&vec];
+                return @{@"dx": @(vec.dx), @"dy": @(vec.dy)};
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCGAffineTransform:
+            if ([value isKindOfClass:[NSValue class]]) {
+                CGAffineTransform t;
+                [(NSValue *)value getValue:&t];
+                return @{@"a": @(t.a), @"b": @(t.b), @"c": @(t.c), @"d": @(t.d), @"tx": @(t.tx), @"ty": @(t.ty)};
+            }
+            return [NSNull null];
+
+        case LookinAttrTypeCustomObj:
+            // Handle AutoLayout constraints (array of LookinAutoLayoutConstraint)
+            if ([value isKindOfClass:[NSArray class]]) {
+                NSArray *array = (NSArray *)value;
+                if (array.count > 0 && [array.firstObject isKindOfClass:[LookinAutoLayoutConstraint class]]) {
+                    NSMutableArray *constraintsJSON = [NSMutableArray arrayWithCapacity:array.count];
+                    for (LookinAutoLayoutConstraint *constraint in array) {
+                        [constraintsJSON addObject:[self constraintJSONObject:constraint]];
+                    }
+                    return constraintsJSON;
+                }
+                // Generic array of objects — try to extract descriptions
+                NSMutableArray *descriptions = [NSMutableArray arrayWithCapacity:array.count];
+                for (id obj in array) {
+                    [descriptions addObject:[obj isKindOfClass:[NSString class]] ? obj : [obj description] ?: @""];
+                }
+                return descriptions;
+            }
+            if ([value isKindOfClass:[NSString class]]) {
+                return value;
+            }
+            return [value description] ?: [NSNull null];
+
+        case LookinAttrTypeShadow:
+            // Shadow attributes typically come as a dict-like description
+            if ([value isKindOfClass:[NSDictionary class]]) {
+                return value;
+            }
+            if ([value isKindOfClass:[NSString class]]) {
+                return value;
+            }
+            return [value description] ?: [NSNull null];
+
+        case LookinAttrTypeVoid:
+        case LookinAttrTypeNone:
+            return [NSNull null];
+    }
+    return [NSNull null];
+}
+
+#pragma mark - AutoLayout Constraint Serialization
+
+- (NSDictionary *)constraintJSONObject:(LookinAutoLayoutConstraint *)constraint {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"active"] = @(constraint.active);
+    dict[@"effective"] = @(constraint.effective);
+    dict[@"relation"] = [self layoutRelationName:constraint.relation];
+    dict[@"constant"] = @(constraint.constant);
+    dict[@"multiplier"] = @(constraint.multiplier);
+    dict[@"priority"] = @(constraint.priority);
+    if (constraint.identifier.length > 0) {
+        dict[@"identifier"] = constraint.identifier;
+    }
+
+    dict[@"firstAttribute"] = [self layoutAttributeName:constraint.firstAttribute];
+    dict[@"firstItemType"] = [self constraintItemTypeName:constraint.firstItemType];
+    if (constraint.firstItem) {
+        dict[@"firstItemClass"] = [constraint.firstItem rawClassName] ?: @"";
+    }
+
+    dict[@"secondAttribute"] = [self layoutAttributeName:constraint.secondAttribute];
+    dict[@"secondItemType"] = [self constraintItemTypeName:constraint.secondItemType];
+    if (constraint.secondItem) {
+        dict[@"secondItemClass"] = [constraint.secondItem rawClassName] ?: @"";
+    }
+
+    return [dict copy];
+}
+
+- (NSString *)layoutRelationName:(NSLayoutRelation)relation {
+    switch (relation) {
+        case NSLayoutRelationLessThanOrEqual: return @"<=";
+        case NSLayoutRelationEqual: return @"==";
+        case NSLayoutRelationGreaterThanOrEqual: return @">=";
+    }
+    return @"==";
+}
+
+- (NSString *)layoutAttributeName:(NSInteger)attr {
+#if TARGET_OS_IPHONE
+    switch ((NSLayoutAttribute)attr) {
+        case NSLayoutAttributeLeft: return @"left";
+        case NSLayoutAttributeRight: return @"right";
+        case NSLayoutAttributeTop: return @"top";
+        case NSLayoutAttributeBottom: return @"bottom";
+        case NSLayoutAttributeLeading: return @"leading";
+        case NSLayoutAttributeTrailing: return @"trailing";
+        case NSLayoutAttributeWidth: return @"width";
+        case NSLayoutAttributeHeight: return @"height";
+        case NSLayoutAttributeCenterX: return @"centerX";
+        case NSLayoutAttributeCenterY: return @"centerY";
+        case NSLayoutAttributeLastBaseline: return @"lastBaseline";
+        case NSLayoutAttributeFirstBaseline: return @"firstBaseline";
+        case NSLayoutAttributeLeftMargin: return @"leftMargin";
+        case NSLayoutAttributeRightMargin: return @"rightMargin";
+        case NSLayoutAttributeTopMargin: return @"topMargin";
+        case NSLayoutAttributeBottomMargin: return @"bottomMargin";
+        case NSLayoutAttributeLeadingMargin: return @"leadingMargin";
+        case NSLayoutAttributeTrailingMargin: return @"trailingMargin";
+        case NSLayoutAttributeCenterXWithinMargins: return @"centerXWithinMargins";
+        case NSLayoutAttributeCenterYWithinMargins: return @"centerYWithinMargins";
+        case NSLayoutAttributeNotAnAttribute: return @"notAnAttribute";
+    }
+#endif
+    return [NSString stringWithFormat:@"attr(%@)", @(attr)];
+}
+
+- (NSString *)constraintItemTypeName:(LookinConstraintItemType)type {
+    switch (type) {
+        case LookinConstraintItemTypeUnknown: return @"unknown";
+        case LookinConstraintItemTypeNil: return @"nil";
+        case LookinConstraintItemTypeView: return @"view";
+        case LookinConstraintItemTypeSelf: return @"self";
+        case LookinConstraintItemTypeSuper: return @"super";
+        case LookinConstraintItemTypeLayoutGuide: return @"layoutGuide";
+    }
+    return @"unknown";
 }
 
 - (NSDictionary *)rectDictionary:(CGRect)rect {

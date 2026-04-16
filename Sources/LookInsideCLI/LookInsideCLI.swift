@@ -142,8 +142,38 @@ private struct Hierarchy: ParsableCommand {
     @Option(help: "Write the hierarchy to a file instead of stdout.")
     var output: String?
 
+    @Flag(name: .customLong("with-attributes"), help: "Request detailed attribute groups from the server (text, font, constraints, colors, etc.).")
+    var withAttributes = false
+
+    @Flag(name: .customLong("filter-visible"), help: "Exclude hidden views and views with alpha=0 from JSON output.")
+    var filterVisible = false
+
+    @Option(name: .customLong("filter-class"), help: "Exclude views whose class name starts with this prefix (e.g. '_' for system internals).")
+    var filterClass: String?
+
+    @Option(name: .customLong("max-depth"), help: "Maximum depth of the view hierarchy to include.")
+    var maxDepth: Int?
+
     mutating func run() throws {
-        let rendered = try CLIClient().hierarchy(target: options.target, format: format)
+        var hierarchyOptions: [String: Any] = [:]
+        if withAttributes {
+            hierarchyOptions["withAttributes"] = true
+        }
+        if filterVisible {
+            hierarchyOptions["filterVisible"] = true
+        }
+        if let filterClass, !filterClass.isEmpty {
+            hierarchyOptions["filterClass"] = filterClass
+        }
+        if let maxDepth {
+            hierarchyOptions["maxDepth"] = maxDepth
+        }
+
+        let rendered = try CLIClient().hierarchy(
+            target: options.target,
+            format: format,
+            options: hierarchyOptions.isEmpty ? nil : hierarchyOptions
+        )
         if let output, !output.isEmpty {
             let destination = try FileDestination(path: output)
             try destination.write(rendered)
@@ -198,9 +228,9 @@ private struct CLIClient {
         }
     }
 
-    func hierarchy(target: String, format: HierarchyFormat) throws -> String {
+    func hierarchy(target: String, format: HierarchyFormat, options: [String: Any]? = nil) throws -> String {
         do {
-            return try client.hierarchy(forTargetID: target, format: format.rawValue)
+            return try client.hierarchy(forTargetID: target, format: format.rawValue, options: options)
         } catch {
             throw error
         }

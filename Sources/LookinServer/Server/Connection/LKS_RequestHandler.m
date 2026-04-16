@@ -96,8 +96,10 @@
     }
 
     if (requestType == LookinRequestTypeHierarchy) {
-        NSString *clientVersion = [object isKindOfClass:[NSDictionary class]] ? object[@"clientVersion"] : nil;
-        [self _respondWithData:[LookinHierarchyInfo staticInfoWithLookinVersion:clientVersion] requestType:requestType tag:tag];
+        NSDictionary *params = [object isKindOfClass:[NSDictionary class]] ? (NSDictionary *)object : nil;
+        NSString *clientVersion = params[@"clientVersion"];
+        BOOL attrList = [params[@"attrList"] boolValue];
+        [self _respondWithData:[LookinHierarchyInfo staticInfoWithLookinVersion:clientVersion attrList:attrList] requestType:requestType tag:tag];
         return;
     }
 

@@ -48,15 +48,19 @@
 }
 
 + (instancetype)staticInfoWithLookinVersion:(NSString *)version {
+    return [self staticInfoWithLookinVersion:version attrList:NO];
+}
+
++ (instancetype)staticInfoWithLookinVersion:(NSString *)version attrList:(BOOL)attrList {
     BOOL readCustomInfo = NO;
     // Client 1.0.4 开始支持 customInfo
     if (version && [version lookin_numbericOSVersion] >= 10004) {
         readCustomInfo = YES;
     }
-    
+
     LookinHierarchyInfo *info = [LookinHierarchyInfo new];
     info.serverVersion = LOOKIN_SERVER_VERSION;
-    info.displayItems = [self _displayItemsWithScreenshots:NO attrList:NO lowImageQuality:NO readCustomInfo:readCustomInfo saveCustomSetter:YES];
+    info.displayItems = [self _displayItemsWithScreenshots:NO attrList:attrList lowImageQuality:NO readCustomInfo:readCustomInfo saveCustomSetter:YES];
     info.appInfo = [LookinAppInfo currentInfoWithScreenshot:NO icon:YES localIdentifiers:nil];
     info.collapsedClassList = @[];
     info.colorAlias = @{};
